@@ -9,6 +9,13 @@ All notable changes to skillshare are documented here. For the full commit histo
 
 ---
 
+## [0.38.10] - 2026-12-24
+
+
+### Bug Fixes
+
+* **restore:** accept a target that only has an agent backup with --all ([#2092](https://github.com/runkids/skillshare/issues/2092)) ([6420c5d](https://github.com/runkids/skillshare/commit/6420c5d0a26d34be31202721292ec89039f18077)), refs [#1451](https://github.com/runkids/skillshare/issues/1451)
+
 ## [0.38.9] - 2026-12-23
 
 ### New Features
