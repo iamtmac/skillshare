@@ -1607,3 +1607,104 @@ func TestSyncStillBlocksAnInstalledCLIThatFails(t *testing.T) {
 		t.Fatalf("plan = %+v", p)
 	}
 }
+
+func TestParseInventoryMatchesClaudeProjectAcrossSymlink(t *testing.T) {
+	base := t.TempDir()
+	realProj := filepath.Join(base, "real", "proj")
+	otherProj := filepath.Join(base, "real", "other")
+	if err := os.MkdirAll(realProj, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(otherProj, 0755); err != nil {
+		t.Fatal(err)
+	}
+	linkParent := filepath.Join(base, "code")
+	if err := os.Symlink(filepath.Join(base, "real"), linkParent); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	linkedProj := filepath.Join(linkParent, "proj")
+	resolvedProj, err := filepath.EvalSymlinks(realProj)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolvedOther, err := filepath.EvalSymlinks(otherProj)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	raw, err := json.Marshal([]Installed{
+		{ID: "demo@team", Scope: "project", ProjectPath: resolvedProj, Enabled: true},
+		{ID: "other@team", Scope: "project", ProjectPath: resolvedOther, Enabled: true},
+		{ID: "empty@team", Scope: "project", ProjectPath: "", Enabled: true},
+		{ID: "global@team", Scope: "user", Enabled: true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	items, err := parseInventory("claude", raw, linkedProj)
+	if err != nil {
+		t.Fatalf("parseInventory(linkedProj): %v", err)
+	}
+	if len(items) != 1 || items[0].ID != "demo@team" {
+		t.Fatalf("got %+v, want only demo@team", items)
+	}
+
+	// Empty projectPath must never match a relative "." project root.
+	emptyOnly, err := json.Marshal([]Installed{
+		{ID: "empty@team", Scope: "project", ProjectPath: "", Enabled: true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dotItems, err := parseInventory("claude", emptyOnly, ".")
+	if err != nil {
+		t.Fatalf("parseInventory(.): %v", err)
+	}
+	if len(dotItems) != 0 {
+		t.Fatalf("expected empty projectPath to be skipped for '.', got %+v", dotItems)
+	}
+}
+
+func TestPluginSyncMatchesClaudeProjectThroughSymlink(t *testing.T) {
+	base := t.TempDir()
+	realProj := filepath.Join(base, "disk", "proj")
+	if err := os.MkdirAll(filepath.Join(realProj, ".skillshare"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	linkParent := filepath.Join(base, "code")
+	if err := os.Symlink(filepath.Join(base, "disk"), linkParent); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	linkedProj := filepath.Join(linkParent, "proj")
+	resolvedProj, err := filepath.EvalSymlinks(realProj)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	agents := &fakeAgents{version: "1.0.0"}
+	s := agents.service(t)
+	s.ProjectRoot = linkedProj
+	s.ConfigPath = filepath.Join(linkedProj, ".skillshare", "config.yaml")
+	baseRun := s.Run
+	s.Run = func(ctx context.Context, dir string, env []string, bin string, args ...string) ([]byte, error) {
+		out, err := baseRun(ctx, dir, env, bin, args...)
+		if err == nil && bin == "claude" && len(args) >= 2 && (args[1] == "install" || args[1] == "add") {
+			// Real Claude Code records the symlink-resolved project path in plugin list.
+			for i := range agents.installed[bin] {
+				agents.installed[bin][i].ProjectPath = resolvedProj
+			}
+		}
+		return out, err
+	}
+
+	source := fixture(t)
+	applyPluginRequest(t, s, Request{Action: "add", Source: source, Targets: []string{"claude"}})
+	p, err := s.Preview(context.Background(), Request{Action: "sync"})
+	if err != nil {
+		t.Fatalf("preview sync: %v", err)
+	}
+	if len(p.Changes) != 1 || p.Changes[0].Action != "noop" {
+		t.Fatalf("expected noop sync after install via symlinked project, got changes: %+v", p.Changes)
+	}
+}

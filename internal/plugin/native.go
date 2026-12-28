@@ -16,6 +16,7 @@ import (
 
 	"skillshare/internal/gitenv"
 	"skillshare/internal/opencode"
+	"skillshare/internal/utils"
 )
 
 // ErrCLIMissing marks the one host failure fixed by installing something rather than
@@ -230,7 +231,7 @@ func parseInventory(target string, data []byte, project string) ([]Installed, er
 			if project == "" && item.Scope != "user" {
 				continue
 			}
-			if project != "" && (item.Scope != "project" || filepath.Clean(item.ProjectPath) != filepath.Clean(project)) {
+			if project != "" && (item.Scope != "project" || item.ProjectPath == "" || !utils.SameDir(item.ProjectPath, project)) {
 				continue
 			}
 		}
