@@ -395,6 +395,9 @@ func (s *Service) adoptLegacy(d *document, host func(string) Host, names ...stri
 		if len(names) > 0 && !slices.Contains(names, name) {
 			return
 		}
+		if !s.knownTarget(target) {
+			return
+		}
 		local := d.state.Bindings[name][target]
 		if local.Applied != nil || hint.Store != s.storeIdentity(target) {
 			return

@@ -226,6 +226,43 @@ func TestTargetRemoveWarnsWhenMCPStillNamesTheAccount(t *testing.T) {
 	}
 }
 
+func TestTargetRemoveWarnsAboutPluginsAndAllowsCleanup(t *testing.T) {
+	sb := testutil.NewSandbox(t)
+	defer sb.Cleanup()
+
+	work := filepath.Join(sb.Home, ".claude-work")
+	if err := os.MkdirAll(filepath.Join(work, "skills"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	sb.WriteConfig("source: " + sb.SourcePath + "\nmode: merge\ntargets:\n  claude-work:\n    agent: claude\n    config_dir: " + work +
+		"\nmcp:\n  servers:\n    docs:\n      url: https://example.com/mcp\n      targets: [claude-work]\n" +
+		"plugins:\n  version: 2\n  packages:\n    review:\n      source: https://example.com/review.git\n      bindings:\n        claude-work: {}\n")
+
+	output := stripANSIWarnings(captureStdout(t, func() {
+		if err := targetRemove([]string{"claude-work"}); err != nil {
+			t.Fatalf("target remove: %v", err)
+		}
+	}))
+	if !strings.Contains(output, "mcp.servers.docs still names claude-work") {
+		t.Fatalf("missing MCP warning:\n%s", output)
+	}
+	if !strings.Contains(output, "plugins.packages.review still names claude-work") {
+		t.Fatalf("missing plugin warning:\n%s", output)
+	}
+
+	svc := &mcp.Service{ConfigPath: sb.ConfigPath, StateDir: filepath.Join(sb.Home, "mcp-state")}
+	if err := runMCPEdit(svc, mcpOptions{name: "docs", targets: []string{"claude"}, noTUI: true}); err != nil {
+		t.Fatalf("mcp edit after target remove: %v", err)
+	}
+	src, err := mcp.LoadSource(sb.ConfigPath)
+	if err != nil {
+		t.Fatalf("LoadSource after mcp edit cleanup: %v", err)
+	}
+	if !slices.Equal(src.Servers["docs"].Targets, mcp.TargetList{"claude"}) {
+		t.Fatalf("docs targets = %v, want [claude]", src.Servers["docs"].Targets)
+	}
+}
+
 func TestMCPImportTargets(t *testing.T) {
 	shared := false
 	t.Run("explicit target overrides existing", func(t *testing.T) {

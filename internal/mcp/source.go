@@ -135,6 +135,16 @@ func parseYAML(data []byte, node *yaml.Node) error {
 // LoadSource resolves exactly one inline or external MCP source. Missing external
 // files are errors, never empty manifests eligible for pruning.
 func LoadSource(configPath string) (*Source, error) {
+	return loadSource(configPath, false)
+}
+
+// LoadSourceForEdit loads the MCP source while tolerating target names whose
+// account was already removed, so remove and edit can clean them up.
+func LoadSourceForEdit(configPath string) (*Source, error) {
+	return loadSource(configPath, true)
+}
+
+func loadSource(configPath string, allowUnknownTargets bool) (*Source, error) {
 	path, err := filepath.Abs(configPath)
 	if err != nil {
 		return nil, err
@@ -294,6 +304,9 @@ func LoadSource(configPath string) (*Source, error) {
 			s.piExtensionSettings = true
 		}
 	}
+	if allowUnknownTargets {
+		return s, s.checkWith(s.unknownTargets())
+	}
 	return s, s.check()
 }
 
@@ -417,6 +430,10 @@ func parseAccounts(node *yaml.Node) (map[string]Account, error) {
 // project's files are read by every account of an Agent, so there an account can only
 // be named by a switch, which Claude Code keeps in the account's own file.
 func (s *Source) checkTargets() error {
+	return s.checkTargetsAllowing(nil)
+}
+
+func (s *Source) checkTargetsAllowing(allowedUnknown map[string]bool) error {
 	check := func(targets []string, accounts bool) error {
 		for _, target := range targets {
 			if validTarget(target) {
@@ -424,6 +441,9 @@ func (s *Source) checkTargets() error {
 			}
 			account, ok := s.Accounts[target]
 			if !ok {
+				if allowedUnknown[target] {
+					continue
+				}
 				return fmt.Errorf("unsupported MCP target %q: it is neither an Agent nor a target with agent and config_dir", target)
 			}
 			if !accounts {
@@ -458,9 +478,89 @@ func (s *Source) checkTargets() error {
 	return nil
 }
 
+func (s *Source) unknownTargets() map[string]bool {
+	unknown := map[string]bool{}
+	scan := func(targets []string) {
+		for _, target := range targets {
+			if !validTarget(target) {
+				if _, ok := s.Accounts[target]; !ok {
+					unknown[target] = true
+				}
+			}
+		}
+	}
+	scan(s.Targets)
+	for _, server := range s.Servers {
+		scan(server.Targets)
+	}
+	for _, project := range s.Projects {
+		scan(project.Targets)
+		for _, server := range project.Servers {
+			scan(server.Targets)
+		}
+		for _, override := range project.Overrides {
+			scan(override.Targets)
+		}
+	}
+	return unknown
+}
+
+// withoutUnknownTargets returns a shallow clone with unknown target names stripped
+// from target lists, so save-only cleanup can validate remaining targets via render.
+func (s *Source) withoutUnknownTargets(drop map[string]bool) *Source {
+	if len(drop) == 0 {
+		return s
+	}
+	filter := func(targets TargetList) TargetList {
+		if targets == nil {
+			return nil
+		}
+		out := make(TargetList, 0, len(targets))
+		for _, t := range targets {
+			if !drop[t] {
+				out = append(out, t)
+			}
+		}
+		return out
+	}
+	clone := *s
+	clone.Targets = filter(s.Targets)
+	clone.Servers = make(map[string]Server, len(s.Servers))
+	for name, server := range s.Servers {
+		server.Targets = filter(server.Targets)
+		clone.Servers[name] = server
+	}
+	clone.Projects = make(map[string]Project, len(s.Projects))
+	for root, project := range s.Projects {
+		project.Targets = filter(project.Targets)
+		if len(project.Servers) > 0 {
+			servers := make(map[string]Server, len(project.Servers))
+			for name, server := range project.Servers {
+				server.Targets = filter(server.Targets)
+				servers[name] = server
+			}
+			project.Servers = servers
+		}
+		if len(project.Overrides) > 0 {
+			overrides := make(map[string]Override, len(project.Overrides))
+			for name, override := range project.Overrides {
+				override.Targets = filter(override.Targets)
+				overrides[name] = override
+			}
+			project.Overrides = overrides
+		}
+		clone.Projects[root] = project
+	}
+	return &clone
+}
+
 // check settles what holds across sections: account targets and what each root uses.
 func (s *Source) check() error {
-	if err := s.checkTargets(); err != nil {
+	return s.checkWith(nil)
+}
+
+func (s *Source) checkWith(allowedUnknown map[string]bool) error {
+	if err := s.checkTargetsAllowing(allowedUnknown); err != nil {
 		return err
 	}
 	if err := CheckUse(s.Servers, s.Projects); err != nil {
@@ -616,7 +716,7 @@ func (s *Source) References(target string) []string {
 // ReferenceWarning is what to tell someone removing a target the MCP config still names,
 // or "" when nothing does. A config that cannot be read says nothing: the removal stands.
 func ReferenceWarning(configPath, target string) string {
-	source, err := LoadSource(configPath)
+	source, err := loadSource(configPath, true)
 	if err != nil {
 		return ""
 	}

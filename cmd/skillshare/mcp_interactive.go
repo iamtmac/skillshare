@@ -172,7 +172,7 @@ func reviewMCPMutations(service *mcp.Service, mutations []mcp.Mutation, o mcpOpt
 const mcpStopManaging = "Stop managing"
 
 func mcpRemoveWizard(service *mcp.Service, o mcpOptions, prompts mcpPrompts) error {
-	source, err := mcp.LoadSource(service.ConfigPath)
+	source, err := mcp.LoadSourceForEdit(service.ConfigPath)
 	if err != nil {
 		return err
 	}

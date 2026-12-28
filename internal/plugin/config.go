@@ -25,11 +25,15 @@ type document struct {
 }
 
 func (s *Service) load() (*document, error) {
+	return s.loadDocument(false)
+}
+
+func (s *Service) loadDocument(allowUnknownTargets bool) (*document, error) {
 	raw, err := os.ReadFile(s.ConfigPath)
 	if err != nil && !os.IsNotExist(err) {
 		return nil, err
 	}
-	d, err := decodeDocument(raw, s.accountAgents())
+	d, err := decodeDocumentWithOptions(raw, s.accountAgents(), allowUnknownTargets)
 	if err != nil {
 		return nil, err
 	}
@@ -78,6 +82,10 @@ func Validate(raw []byte, accounts map[string]string) error {
 // decodeDocument reads the plugin section. accounts maps each account to its Agent, or to
 // "" where only the names are known.
 func decodeDocument(raw []byte, accounts map[string]string) (*document, error) {
+	return decodeDocumentWithOptions(raw, accounts, false)
+}
+
+func decodeDocumentWithOptions(raw []byte, accounts map[string]string, allowUnknownTargets bool) (*document, error) {
 	d := &document{raw: raw, packages: map[string]Package{}}
 	content := raw
 	if len(content) == 0 {
@@ -153,7 +161,10 @@ func decodeDocument(raw []byte, accounts map[string]string) (*document, error) {
 			p.Bindings[target] = b
 			agent, account := accounts[target]
 			if !account && !slices.Contains(Targets, target) {
-				return nil, fmt.Errorf("invalid plugin binding for %s", name)
+				if allowUnknownTargets {
+					continue
+				}
+				return nil, fmt.Errorf("invalid plugin binding for %s: unknown target %q", name, target)
 			}
 			if !account {
 				agent = target
@@ -194,7 +205,11 @@ func decodeDocument(raw []byte, accounts map[string]string) (*document, error) {
 			if !account {
 				agent = target
 				if !slices.Contains(Targets, target) {
-					return nil, fmt.Errorf("invalid plugin binding for %s", name)
+					if allowUnknownTargets {
+						p.Bindings[target] = b
+						continue
+					}
+					return nil, fmt.Errorf("invalid plugin binding for %s: unknown target %q", name, target)
 				}
 			}
 			if b.Native != "" || b.Marketplace != "" {
@@ -338,4 +353,38 @@ func (s *Service) save(d *document) error {
 		d.raw = data
 	}
 	return err
+}
+
+// ReferenceWarning reads plugin binding keys without validating them, so target
+// removal can report dangling references before plugin commands stop resolving.
+func ReferenceWarning(configPath, target string) string {
+	data, err := os.ReadFile(configPath)
+	if err != nil {
+		return ""
+	}
+	var doc struct {
+		Plugins struct {
+			Packages map[string]struct {
+				Bindings map[string]any `yaml:"bindings"`
+			} `yaml:"packages"`
+		} `yaml:"plugins"`
+	}
+	if yaml.Unmarshal(data, &doc) != nil {
+		return ""
+	}
+	var places []string
+	for name, pkg := range doc.Plugins.Packages {
+		if _, ok := pkg.Bindings[target]; ok {
+			places = append(places, strings.Join([]string{"plugins", "packages", name}, "."))
+		}
+	}
+	if len(places) == 0 {
+		return ""
+	}
+	slices.Sort(places)
+	verb := "still names"
+	if len(places) > 1 {
+		verb = "still name"
+	}
+	return fmt.Sprintf("%s %s %s; remove it there too or the next plugin sync fails", strings.Join(places, ", "), verb, target)
 }

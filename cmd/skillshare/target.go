@@ -15,6 +15,7 @@ import (
 	"skillshare/internal/hooks"
 	"skillshare/internal/mcp"
 	"skillshare/internal/oplog"
+	"skillshare/internal/plugin"
 	"skillshare/internal/sync"
 	"skillshare/internal/targetsummary"
 	"skillshare/internal/theme"
@@ -543,6 +544,9 @@ func targetRemove(args []string) error {
 				warnings = append(warnings, warning)
 			}
 			if warning := hooks.ReferenceWarning(config.ConfigPath(), targetName); warning != "" {
+				warnings = append(warnings, warning)
+			}
+			if warning := plugin.ReferenceWarning(config.ConfigPath(), targetName); warning != "" {
 				warnings = append(warnings, warning)
 			}
 		}

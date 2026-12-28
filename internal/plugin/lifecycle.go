@@ -102,7 +102,7 @@ func (s *Service) applyPlan(ctx context.Context, r Request, p *Plan) (_ *Result,
 	if r.Action == "check" {
 		return nil, fmt.Errorf("check is read-only")
 	}
-	d, err := s.load()
+	d, err := s.loadDocument(r.Action == "remove")
 	if err != nil {
 		return nil, err
 	}

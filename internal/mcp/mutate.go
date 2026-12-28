@@ -137,49 +137,113 @@ func (s *Source) draftProject(m Mutation) error {
 	return nil
 }
 
+func canCleanRemovedTargets(mutations []Mutation) bool {
+	if len(mutations) == 0 {
+		return false
+	}
+	for _, m := range mutations {
+		if !m.Remove && !m.Replace && m.Settings == nil && m.Project == "" {
+			return false
+		}
+	}
+	return true
+}
+
+func checkNewTargets(targets, kept []string, accounts map[string]Account) error {
+	for _, target := range targets {
+		if validTarget(target) {
+			continue
+		}
+		if _, ok := accounts[target]; ok {
+			continue
+		}
+		if slices.Contains(kept, target) {
+			continue
+		}
+		return fmt.Errorf("unsupported MCP target %q: it is neither an Agent nor a target with agent and config_dir", target)
+	}
+	return nil
+}
+
 func (s *Service) draftMutations(mutations []Mutation) (*Source, error) {
-	source, err := LoadSource(s.ConfigPath)
+	source, _, err := s.draftMutationsForApply(mutations)
+	return source, err
+}
+
+func (s *Service) draftMutationsForApply(mutations []Mutation) (*Source, map[string]bool, error) {
+	allowUnknown := canCleanRemovedTargets(mutations)
+	source, err := loadSource(s.ConfigPath, allowUnknown)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+	var existingUnknown map[string]bool
+	if allowUnknown {
+		existingUnknown = source.unknownTargets()
 	}
 	seen := map[string]bool{}
 	for _, m := range mutations {
 		key := m.Project + "\x00" + m.Name
 		if m.Name != "" && seen[key] {
-			return nil, fmt.Errorf("duplicate MCP mutation for %q", m.Name)
+			return nil, nil, fmt.Errorf("duplicate MCP mutation for %q", m.Name)
 		}
 		seen[key] = true
 		if m.Remove && m.Server != nil {
-			return nil, fmt.Errorf("cannot add and remove the same server")
+			return nil, nil, fmt.Errorf("cannot add and remove the same server")
 		}
 		if m.Unmanage && (!m.Remove || m.Name == "") {
-			return nil, fmt.Errorf("stop managing applies only to removing a named server")
+			return nil, nil, fmt.Errorf("stop managing applies only to removing a named server")
 		}
 		if m.Using != nil && (m.Project == "" || m.Name == "" || m.Server != nil || m.Remove) {
-			return nil, fmt.Errorf("using turns one shared server on or off for a project; give only the project and the name")
+			return nil, nil, fmt.Errorf("using turns one shared server on or off for a project; give only the project and the name")
 		}
 		if m.Override != nil && (m.Project == "" || m.Name == "" || m.Server != nil || m.Remove) {
-			return nil, fmt.Errorf("override changes one server for a project; give the project and the name")
+			return nil, nil, fmt.Errorf("override changes one server for a project; give the project and the name")
 		}
 		if m.Project != "" {
 			if s.ProjectRoot != "" {
-				return nil, fmt.Errorf("mcp.projects belongs in the global config")
+				return nil, nil, fmt.Errorf("mcp.projects belongs in the global config")
+			}
+			if allowUnknown {
+				root, err := expandHome(m.Project)
+				if err == nil {
+					proj := source.Projects[filepath.Clean(root)]
+					if m.Server != nil {
+						if err := checkNewTargets(m.Server.Targets, proj.Servers[m.Name].Targets, source.Accounts); err != nil {
+							return nil, nil, err
+						}
+					}
+					if m.Settings != nil {
+						if err := checkNewTargets(m.Settings.Targets, proj.Targets, source.Accounts); err != nil {
+							return nil, nil, err
+						}
+					}
+					if m.Override != nil {
+						if err := checkNewTargets(m.Override.Targets, proj.Overrides[m.Name].Targets, source.Accounts); err != nil {
+							return nil, nil, err
+						}
+					}
+				}
 			}
 			if err := source.draftProject(m); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			continue
 		}
 		if m.Settings != nil {
 			if err := m.Settings.validate(); err != nil {
-				return nil, err
+				return nil, nil, err
+			}
+			if allowUnknown {
+				if err := checkNewTargets(m.Settings.Targets, source.Targets, source.Accounts); err != nil {
+					return nil, nil, err
+				}
 			}
 			source.Targets, source.settingsChanged = m.Settings.Targets, true
 		}
 		source.serversChanged = source.serversChanged || m.Remove || m.Server != nil
 		if m.Remove {
 			if _, ok := source.Servers[m.Name]; !ok {
-				return nil, fmt.Errorf("MCP server %q not found", m.Name)
+				return nil, nil, fmt.Errorf("MCP server %q not found", m.Name)
 			}
 			delete(source.Servers, m.Name)
 			if m.Unmanage {
@@ -200,10 +264,15 @@ func (s *Service) draftMutations(mutations []Mutation) (*Source, error) {
 		if m.Server != nil {
 			old, exists := source.Servers[m.Name]
 			if exists && !m.Replace {
-				return nil, fmt.Errorf("MCP server %q already exists; explicitly choose edit or replace", m.Name)
+				return nil, nil, fmt.Errorf("MCP server %q already exists; explicitly choose edit or replace", m.Name)
 			}
 			if err := m.Server.Validate(m.Name); err != nil {
-				return nil, err
+				return nil, nil, err
+			}
+			if allowUnknown {
+				if err := checkNewTargets(m.Server.Targets, old.Targets, source.Accounts); err != nil {
+					return nil, nil, err
+				}
 			}
 			server := *m.Server
 			// Writers rebuild a server from its fields, so one that does not say keeps where
@@ -215,7 +284,7 @@ func (s *Service) draftMutations(mutations []Mutation) (*Source, error) {
 				server.Global = nil
 				source.dropUse(m.Name)
 			} else if s.ProjectRoot != "" {
-				return nil, RefuseShared(map[string]Server{m.Name: server})
+				return nil, nil, RefuseShared(map[string]Server{m.Name: server})
 			}
 			source.Servers[m.Name] = server
 		}
@@ -223,7 +292,7 @@ func (s *Service) draftMutations(mutations []Mutation) (*Source, error) {
 			source.dropGlobalOverrides(m.Name)
 		}
 	}
-	return source, nil
+	return source, existingUnknown, nil
 }
 
 // dropGlobalOverrides takes name's overrides out of the roots that do not use it once it is
@@ -524,15 +593,23 @@ func (s *Service) MutateBatch(mutations []Mutation, revision string, sync bool) 
 	if err := s.recoverPending(); err != nil {
 		return nil, err
 	}
-	source, err := s.draftMutations(mutations)
+	source, existingUnknown, err := s.draftMutationsForApply(mutations)
 	if err != nil {
 		return nil, err
 	}
 	var preview *Plan
 	resolutions := batchResolutions(mutations)
 	if !sync && revision == "" && len(resolutions) == 0 {
-		// Save only still refuses definitions that could never synchronize.
-		if _, err := s.render(source); err != nil {
+		// Save only still refuses definitions that could never synchronize, while
+		// allowing cleanup of entries that still name a removed account.
+		if len(existingUnknown) > 0 {
+			if err := source.checkWith(existingUnknown); err != nil {
+				return nil, err
+			}
+			if _, err := s.render(source.withoutUnknownTargets(existingUnknown)); err != nil {
+				return nil, err
+			}
+		} else if _, err := s.render(source); err != nil {
 			return nil, err
 		}
 	} else {

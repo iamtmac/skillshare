@@ -75,6 +75,15 @@ func (s *Service) agentOf(target string) string {
 	return target
 }
 
+// knownTarget reports whether target is a built-in Agent or a configured account.
+func (s *Service) knownTarget(target string) bool {
+	if slices.Contains(Targets, target) {
+		return true
+	}
+	_, ok := s.account(target)
+	return ok
+}
+
 // accountNames lists this configuration's accounts, in the order they are shown.
 func (s *Service) accountNames() []string {
 	names := []string{}

@@ -105,7 +105,11 @@ func (s *Service) validate(r Request) error {
 			if a := s.Accounts[t]; a.Agent == "muse" && !a.plugins() && s.ProjectRoot == "" {
 				return fmt.Errorf("the Muse account %q has no data_dir, so it gets no plugins; set data_dir to the folder its Muse reads as $XDG_DATA_HOME/muse", t)
 			}
-			return fmt.Errorf("unsupported plugin target %q", t)
+			// Remove can drop a binding whose account target was already removed;
+			// preview verifies the name exists on a requested package.
+			if r.Action != "remove" {
+				return fmt.Errorf("unsupported plugin target %q", t)
+			}
 		}
 		if seen[t] {
 			return fmt.Errorf("duplicate plugin target %q", t)
@@ -205,7 +209,7 @@ func (s *Service) preview(ctx context.Context, r Request, cleanup *ompRemoval) (
 		preview.reads = &reads{}
 		s = &preview
 	}
-	d, err := s.load()
+	d, err := s.loadDocument(r.Action == "remove")
 	if err != nil {
 		return nil, err
 	}
@@ -625,6 +629,24 @@ func (s *Service) preview(ctx context.Context, r Request, cleanup *ompRemoval) (
 				return nil, fmt.Errorf("plugin package %q not found", name)
 			}
 		}
+		if r.Action == "remove" {
+			known := s.targets()
+			for _, target := range r.Targets {
+				if slices.Contains(known, target) {
+					continue
+				}
+				found := false
+				for _, name := range picked {
+					if _, ok := d.packages[name].Bindings[target]; ok {
+						found = true
+						break
+					}
+				}
+				if !found {
+					return nil, fmt.Errorf("unsupported plugin target %q", target)
+				}
+			}
+		}
 		names := make([]string, 0, len(d.packages))
 		for name := range d.packages {
 			names = append(names, name)
@@ -667,6 +689,17 @@ func (s *Service) preview(ctx context.Context, r Request, cleanup *ompRemoval) (
 			for _, target := range slices.Sorted(maps.Keys(d.packages[name].Bindings)) {
 				b, ok := d.packages[name].Bindings[target]
 				if !ok || (len(r.Targets) > 0 && !slices.Contains(r.Targets, target)) {
+					continue
+				}
+				if r.Action == "remove" && !s.knownTarget(target) {
+					p.Changes = append(p.Changes, Change{
+						Name:    name,
+						Target:  target,
+						ID:      b.ID,
+						Binding: b,
+						Action:  "forget",
+						Message: fmt.Sprintf("Remove declaration for removed target %s; native client files were not checked.", target),
+					})
 					continue
 				}
 				agent := s.agentOf(target)
